@@ -2,14 +2,29 @@ import type { APIRoute } from 'astro'
 import { getMongoDb, getLastMongoError } from '@/lib/mongodb'
 import { defaultStoreData } from '@/data/defaultStoreData'
 import { StoreState } from '@/types/store'
-import { getEnvVar } from '@/lib/env'
+import { reconcileStoreCategories } from '@/lib/categoryUtils'
+import { authenticateAdminRequest } from '@/lib/adminServerAuth'
 
 export const prerender = false
 
-let inMemoryStoreCache: { data: any; timestamp: number } | null = null
-const CACHE_TTL_MS = 30 * 1000
-
+/**
+ * Strips both the admin passcode/hash AND customer enquiry PII before sending
+ * store data to unauthenticated public storefront visitors.
+ */
 function sanitizeForPublic(data: any): any {
+  const sanitized = { ...data, enquiries: [] }
+  if (sanitized.settings) {
+    sanitized.settings = { ...sanitized.settings }
+    delete sanitized.settings.passcode
+  }
+  return sanitized
+}
+
+/**
+ * Strips the passcode/hash even for authenticated admin reads so passwords
+ * never leave the server. Keeps enquiries intact for dashboard/orders views.
+ */
+function sanitizeForAdmin(data: any): any {
   const sanitized = { ...data }
   if (sanitized.settings) {
     sanitized.settings = { ...sanitized.settings }
@@ -18,34 +33,8 @@ function sanitizeForPublic(data: any): any {
   return sanitized
 }
 
-function isAuthenticated(providedToken: string | null, storePasscode: string, locals?: any): boolean {
-  if (!providedToken) return false
-  const token = providedToken.trim()
-  const masterSecret = getEnvVar('ADMIN_SECRET_KEY', locals) || getEnvVar('ADMIN_SECRET', locals)
-  if (masterSecret && token === masterSecret) {
-    return true
-  }
-  if (!storePasscode) return false
-  return token === storePasscode.trim()
-}
-
 export const GET: APIRoute = async ({ request, locals }) => {
   try {
-    const providedToken =
-      request.headers.get('x-admin-token') ||
-      request.headers.get('authorization')?.replace(/^Bearer\s+/i, '')
-
-    // Public fast-path cache
-    if (!providedToken && inMemoryStoreCache && Date.now() - inMemoryStoreCache.timestamp < CACHE_TTL_MS) {
-      return new Response(JSON.stringify(inMemoryStoreCache.data), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=59',
-        },
-      })
-    }
-
     const db = await getMongoDb(5000, locals)
     let storeData: any = null
 
@@ -68,15 +57,13 @@ export const GET: APIRoute = async ({ request, locals }) => {
       storeData = defaultStoreData
     }
 
-    const storePasscode =
-      getEnvVar('ADMIN_PASSCODE', locals) ||
-      storeData?.settings?.passcode ||
-      defaultStoreData.settings.passcode ||
-      'varna2026'
+    const { isAdmin } = await authenticateAdminRequest(request, {
+      db,
+      storeData: db ? storeData : undefined,
+      source: locals,
+    })
 
-    const isAdmin = isAuthenticated(providedToken || null, storePasscode, locals)
-
-    // Ensure stale logos are replaced
+    // Ensure stale emblem, raw fabric photo, or older boxed logo is replaced with transparent brandmark
     if (
       !storeData?.settings?.logoUrl ||
       storeData.settings.logoUrl.includes('varna-emblem') ||
@@ -89,58 +76,66 @@ export const GET: APIRoute = async ({ request, locals }) => {
       }
     }
 
-    const responseData = isAdmin ? storeData : sanitizeForPublic(storeData)
-
-    if (!isAdmin) {
-      inMemoryStoreCache = { data: responseData, timestamp: Date.now() }
+    // Ensure category titles and product categories are trimmed of accidental whitespace
+    if (storeData?.categories && Array.isArray(storeData.categories)) {
+      storeData.categories = storeData.categories.map((c: any) => ({
+        ...c,
+        title: typeof c.title === 'string' ? c.title.trim() : c.title,
+      }))
     }
+    if (storeData?.products && Array.isArray(storeData.products)) {
+      storeData.products = storeData.products.map((p: any) => ({
+        ...p,
+        category: typeof p.category === 'string' ? p.category.trim() : p.category,
+      }))
+    }
+
+    // Reconcile and normalize product categories against active store categories
+    storeData = reconcileStoreCategories(storeData)
+
+    // Strip passcode everywhere, and strip customer enquiry PII from public storefront responses
+    const responseData = isAdmin ? sanitizeForAdmin(storeData) : sanitizeForPublic(storeData)
 
     return new Response(JSON.stringify(responseData), {
       status: 200,
       headers: {
         'Content-Type': 'application/json',
-        'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=59',
+        'Cache-Control': isAdmin
+          ? 'private, no-store, max-age=0'
+          : 'no-store, max-age=0, must-revalidate',
       },
     })
   } catch (err: any) {
     console.error('Error fetching store state:', err)
     return new Response(JSON.stringify(sanitizeForPublic(defaultStoreData)), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store, max-age=0, must-revalidate',
+      },
     })
   }
 }
 
 export const POST: APIRoute = async ({ request, locals }) => {
   try {
-    const providedToken =
-      request.headers.get('x-admin-token') ||
-      request.headers.get('authorization')?.replace(/^Bearer\s+/i, '')
-
-    const token = (providedToken || '').trim()
-    const masterSecret = getEnvVar('ADMIN_SECRET_KEY', locals) || getEnvVar('ADMIN_SECRET', locals)
-    const isMaster = Boolean(masterSecret && token === masterSecret)
-
+    // Allow up to 8000ms for connection to ensure data is safely persisted on Edge
     const db = await getMongoDb(8000, locals)
 
-    let storePasscode = getEnvVar('ADMIN_PASSCODE', locals)
-    if (!storePasscode) {
-      if (db) {
-        const existing = await db.collection('config').findOne({ _id: 'store_config' as any })
-        storePasscode =
-          existing?.settings?.passcode ||
-          defaultStoreData.settings.passcode ||
-          'varna2026'
-      } else {
-        storePasscode = defaultStoreData.settings.passcode || 'varna2026'
-      }
+    let existingSnapshot: any = null
+    if (db) {
+      existingSnapshot = await db.collection('config').findOne({ _id: 'store_config' as any })
     }
 
-    const isAuthorized = isMaster || Boolean(token && token === storePasscode.trim())
+    const { isAdmin, storePasscode } = await authenticateAdminRequest(request, {
+      db,
+      storeData: existingSnapshot,
+      source: locals,
+    })
 
-    if (!isAuthorized) {
+    if (!isAdmin) {
       return new Response(
-        JSON.stringify({ error: 'Unauthorized: Invalid or missing administrator authorization token' }),
+        JSON.stringify({ error: 'Unauthorized: Invalid or missing administrator session' }),
         {
           status: 401,
           headers: { 'Content-Type': 'application/json' },
@@ -149,7 +144,9 @@ export const POST: APIRoute = async ({ request, locals }) => {
     }
 
     if (!db) {
-      const detail = getLastMongoError() || 'Could not establish connection to MongoDB Atlas. Ensure 0.0.0.0/0 is enabled in Atlas Network Access.'
+      const detail =
+        getLastMongoError() ||
+        'Could not establish connection to MongoDB Atlas. Ensure 0.0.0.0/0 is enabled in Atlas Network Access.'
       return new Response(
         JSON.stringify({
           error: `Database unavailable: ${detail}`,
@@ -164,24 +161,55 @@ export const POST: APIRoute = async ({ request, locals }) => {
     const body: StoreState = await request.json()
     body.lastUpdated = new Date().toISOString()
 
+    // Always preserve server-side passcode/hash (never wiped or overwritten via generic store save)
+    body.settings = {
+      ...(body.settings || ({} as any)),
+      passcode: existingSnapshot?.settings?.passcode || storePasscode,
+    }
+
+    // Prevent stale empty enquiries list from wiping existing customer enquiries
+    if (
+      (!Array.isArray(body.enquiries) || body.enquiries.length === 0) &&
+      Array.isArray(existingSnapshot?.enquiries) &&
+      existingSnapshot.enquiries.length > 0
+    ) {
+      body.enquiries = existingSnapshot.enquiries
+    }
+
+    // Trim category titles and product categories before persisting
+    if (body.categories && Array.isArray(body.categories)) {
+      body.categories = body.categories.map((c) => ({
+        ...c,
+        title: typeof c.title === 'string' ? c.title.trim() : c.title,
+      }))
+    }
+    if (body.products && Array.isArray(body.products)) {
+      body.products = body.products.map((p) => ({
+        ...p,
+        category: typeof p.category === 'string' ? p.category.trim() : p.category,
+      }))
+    }
+
+    const reconciledBody = reconcileStoreCategories(body)
+
     await db.collection('config').updateOne(
       { _id: 'store_config' as any },
-      { $set: { ...body, _id: 'store_config' } },
+      { $set: { ...reconciledBody, _id: 'store_config' } },
       { upsert: true }
     )
-
-    // Clear public cache immediately so storefront sees fresh products
-    inMemoryStoreCache = null
 
     return new Response(
       JSON.stringify({
         success: true,
-        timestamp: body.lastUpdated,
+        timestamp: reconciledBody.lastUpdated,
         storage: 'mongodb-atlas',
       }),
       {
         status: 200,
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'private, no-store, max-age=0',
+        },
       }
     )
   } catch (err: any) {

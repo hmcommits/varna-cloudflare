@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro'
 import { getMongoDb } from '@/lib/mongodb'
 import { EnquiryItem } from '@/types/store'
+import { authenticateAdminRequest } from '@/lib/adminServerAuth'
 
 export const prerender = false
 
@@ -75,6 +76,18 @@ export const POST: APIRoute = async ({ request, locals }) => {
 
 export const PATCH: APIRoute = async ({ request, locals }) => {
   try {
+    const db = await getMongoDb(5000, locals)
+    const { isAdmin } = await authenticateAdminRequest(request, { db, source: locals })
+    if (!isAdmin) {
+      return new Response(
+        JSON.stringify({ error: 'Unauthorized: Administrator session required' }),
+        {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    }
+
     const { id, status, completed } = await request.json()
     if (!id) {
       return new Response(JSON.stringify({ error: 'Missing enquiry id' }), {
@@ -87,7 +100,6 @@ export const PATCH: APIRoute = async ({ request, locals }) => {
     if (status !== undefined) updateFields.status = status
     if (completed !== undefined) updateFields.completed = completed
 
-    const db = await getMongoDb(5000, locals)
     if (db) {
       await db.collection('enquiries').updateOne({ id }, { $set: updateFields })
       await db.collection('config').updateOne(
@@ -116,6 +128,18 @@ export const PATCH: APIRoute = async ({ request, locals }) => {
 
 export const DELETE: APIRoute = async ({ request, locals }) => {
   try {
+    const db = await getMongoDb(5000, locals)
+    const { isAdmin } = await authenticateAdminRequest(request, { db, source: locals })
+    if (!isAdmin) {
+      return new Response(
+        JSON.stringify({ error: 'Unauthorized: Administrator session required' }),
+        {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    }
+
     const url = new URL(request.url)
     const id = url.searchParams.get('id')
     if (!id) {
@@ -125,7 +149,6 @@ export const DELETE: APIRoute = async ({ request, locals }) => {
       })
     }
 
-    const db = await getMongoDb(5000, locals)
     if (db) {
       await db.collection('enquiries').deleteOne({ id })
       await db.collection('config').updateOne(

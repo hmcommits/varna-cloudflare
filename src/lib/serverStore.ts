@@ -2,9 +2,7 @@ import { getMongoDb } from '@/lib/mongodb'
 import { defaultStoreData } from '@/data/defaultStoreData'
 import { StoreState, Product } from '@/types/store'
 import { getEnvVar } from '@/lib/env'
-
-let inMemoryServerStore: { data: StoreState; timestamp: number } | null = null
-const CACHE_TTL_MS = 30 * 1000
+import { reconcileStoreCategories } from '@/lib/categoryUtils'
 
 export function getSiteUrl(origin?: string): string {
   if (origin) {
@@ -20,28 +18,43 @@ export function getSiteUrl(origin?: string): string {
   return ''
 }
 
-export async function getStoreDataForServer(source?: any): Promise<StoreState> {
-  const now = Date.now()
-  if (inMemoryServerStore && now - inMemoryServerStore.timestamp < CACHE_TTL_MS) {
-    return inMemoryServerStore.data
+function sanitizeServerStore(data: StoreState): StoreState {
+  if (!data) return data
+  const cleaned = { ...data, enquiries: [] }
+  if (cleaned.settings) {
+    cleaned.settings = { ...cleaned.settings }
+    delete (cleaned.settings as any).passcode
   }
+  if (cleaned.categories && Array.isArray(cleaned.categories)) {
+    cleaned.categories = cleaned.categories.map((c) => ({
+      ...c,
+      title: typeof c.title === 'string' ? c.title.trim() : c.title,
+    }))
+  }
+  if (cleaned.products && Array.isArray(cleaned.products)) {
+    cleaned.products = cleaned.products.map((p) => ({
+      ...p,
+      category: typeof p.category === 'string' ? p.category.trim() : p.category,
+    }))
+  }
+  return reconcileStoreCategories(cleaned)
+}
 
+export async function getStoreDataForServer(source?: any): Promise<StoreState> {
   try {
     const db = await getMongoDb(2000, source)
     if (db) {
       const config = await db.collection('config').findOne({ _id: 'store_config' as any })
       if (config) {
         const { _id: _, ...data } = config
-        const storeData = data as unknown as StoreState
-        inMemoryServerStore = { data: storeData, timestamp: now }
-        return storeData
+        return sanitizeServerStore(data as unknown as StoreState)
       }
     }
   } catch (err) {
     console.warn('Could not read store from MongoDB, falling back to defaultStoreData:', err)
   }
 
-  return defaultStoreData
+  return sanitizeServerStore(defaultStoreData)
 }
 
 export async function getAllProducts(source?: any): Promise<Product[]> {
