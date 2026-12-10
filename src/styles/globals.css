@@ -126,3 +126,13 @@ body {
 .animate-slide-progress {
   animation: slideProgress 6.5s linear forwards;
 }
+
+/* Admin dashboard save confirmation toast progress animation */
+@keyframes toastProgress {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}

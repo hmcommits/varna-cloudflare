@@ -239,7 +239,7 @@ export default function AdminLoginPage() {
         {/* Security badge footer */}
         <div className="text-center mt-6 flex items-center justify-center gap-1.5 text-[11px] text-[#6b7770]">
           <ShieldCheck size={14} className="text-[#206035]" />
-          <span>Varna Direct WhatsApp Concierge Architecture • Next.js 14</span>
+          <span>Varna Direct WhatsApp Concierge Architecture • Astro 5 • Cloudflare Edge</span>
         </div>
       </div>
 
