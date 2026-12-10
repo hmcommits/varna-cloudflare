@@ -134,18 +134,11 @@ export default function HomepageModule() {
     if (!file) return
     setUploadingHeroId(slideId)
     try {
-      const adminToken =
-        (typeof window !== 'undefined'
-          ? sessionStorage.getItem('varna_admin_token')
-          : null) ||
-        draft.settings?.passcode ||
-        'varna2026'
-
       const formData = new FormData()
       formData.append('file', file)
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
-        headers: { 'x-admin-token': adminToken },
+        credentials: 'include',
         body: formData,
       })
       const data = await res.json()
@@ -243,18 +236,11 @@ export default function HomepageModule() {
     if (!file) return
     setUploadingBannerId(bannerId)
     try {
-      const adminToken =
-        (typeof window !== 'undefined'
-          ? sessionStorage.getItem('varna_admin_token')
-          : null) ||
-        draft.settings?.passcode ||
-        'varna2026'
-
       const formData = new FormData()
       formData.append('file', file)
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
-        headers: { 'x-admin-token': adminToken },
+        credentials: 'include',
         body: formData,
       })
       const data = await res.json()

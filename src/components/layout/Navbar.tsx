@@ -1,5 +1,5 @@
 'use client'
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef } from 'react'
 import { Search, Menu, X, Shield, Lock, Phone, ShoppingBag, Check } from 'lucide-react'
 import Image from 'next/image'
 import Link from 'next/link'
@@ -28,16 +28,10 @@ export default function Navbar() {
   const instagramUrl = activeStore.settings?.instagramUrl || 'https://www.instagram.com/varna_prints_/'
   const instagramHandle = activeStore.settings?.instagramHandle || 'varna_prints_'
 
-  // 5-Tap Easter Egg Detection
+  // 5-Tap Logo Navigation Detection
   const [tapCount, setTapCount] = useState(0)
   const [isUnlocking, setIsUnlocking] = useState(false)
   const tapTimerRef = useRef<NodeJS.Timeout | null>(null)
-
-  // Prefetch admin routes in background so the 5-tap transition is instant
-  useEffect(() => {
-    router.prefetch('/admin/login')
-    router.prefetch('/admin')
-  }, [router])
 
   const handleLogoTap = (e: React.MouseEvent) => {
     const isCurrentlyHome =
@@ -70,29 +64,18 @@ export default function Navbar() {
 
     if (tapTimerRef.current) clearTimeout(tapTimerRef.current)
 
-    // On 5th tap -> Immediate Vault Unlock
+    // On 5th tap -> Check active HttpOnly session on server and route directly with zero redirect hops
     if (nextCount >= 5) {
       setIsUnlocking(true)
       setTapCount(0)
-
-      // If this device was remembered with "Remember Me", log in immediately without password
-      if (typeof window !== 'undefined') {
-        const isRemembered =
-          localStorage.getItem('varna_remember_device') === 'true' &&
-          Boolean(localStorage.getItem('varna_admin_token'))
-
-        if (isRemembered) {
-          const token = localStorage.getItem('varna_admin_token') || ''
-          sessionStorage.setItem('varna_admin_session', 'true')
-          sessionStorage.setItem('varna_admin_token', token)
-          localStorage.setItem('varna_admin_authenticated', 'true')
-          document.cookie = `varna_admin_session=authenticated; path=/; max-age=31536000; SameSite=Lax`
-          router.push('/admin')
-          return
-        }
-      }
-
-      router.push('/admin/login')
+      fetch('/api/admin/auth', { cache: 'no-store', credentials: 'include' })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          router.push(data?.authenticated ? '/admin' : '/admin/login')
+        })
+        .catch(() => {
+          router.push('/admin/login')
+        })
       return
     }
 

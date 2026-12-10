@@ -29,6 +29,7 @@ export default function SettingsModule() {
     type: 'success' | 'error'
     text: string
   } | null>(null)
+  const [updatingPassword, setUpdatingPassword] = useState(false)
 
   const settings = draft.settings || {
     storeName: 'Varna',
@@ -39,7 +40,6 @@ export default function SettingsModule() {
     copyrightText: '© 2026 Varna. All rights reserved.',
     logoUrl:
       'https://res.cloudinary.com/o6jv6xte/image/upload/v1793872122/varna_store/logo/varna-brandmark-transparent-v3.webp',
-    passcode: 'varna2026',
     storeStatus: 'Online',
   }
 
@@ -53,26 +53,19 @@ export default function SettingsModule() {
     }))
   }
 
-  // Upload Logo file via API
+  // Upload Logo file via API (authenticated by HttpOnly session cookie)
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
 
     setUploadingLogo(true)
     try {
-      const adminToken =
-        (typeof window !== 'undefined'
-          ? sessionStorage.getItem('varna_admin_token')
-          : null) ||
-        draft.settings?.passcode ||
-        'varna2026'
-
       const formData = new FormData()
       formData.append('file', file)
 
       const res = await fetch('/api/admin/upload', {
         method: 'POST',
-        headers: { 'x-admin-token': adminToken },
+        credentials: 'include',
         body: formData,
       })
 
@@ -90,19 +83,10 @@ export default function SettingsModule() {
     }
   }
 
-  // Handle password update with verification
-  const handleUpdatePassword = (e: React.FormEvent) => {
+  // Handle password update with server-side verification
+  const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault()
     setPasswordMsg(null)
-
-    const expectedCurrent = settings.passcode || 'varna2026'
-    if (currentPassword !== expectedCurrent) {
-      setPasswordMsg({
-        type: 'error',
-        text: 'Current password is incorrect. Please enter your existing passcode.',
-      })
-      return
-    }
 
     if (!newPassword || newPassword.length < 4) {
       setPasswordMsg({
@@ -120,18 +104,44 @@ export default function SettingsModule() {
       return
     }
 
-    handleUpdate('passcode', newPassword)
-    // Update the session token so future API calls use the new passcode
-    if (typeof window !== 'undefined') {
-      sessionStorage.setItem('varna_admin_token', newPassword)
+    setUpdatingPassword(true)
+    try {
+      const res = await fetch('/api/admin/password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword,
+          newPassword,
+        }),
+      })
+
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setPasswordMsg({
+          type: 'error',
+          text:
+            data.error ||
+            'Current password is incorrect. Please enter your existing passcode.',
+        })
+        return
+      }
+
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setPasswordMsg({
+        type: 'success',
+        text: 'Vault password updated live across your security enclave!',
+      })
+    } catch {
+      setPasswordMsg({
+        type: 'error',
+        text: 'Unable to update password right now. Please try again.',
+      })
+    } finally {
+      setUpdatingPassword(false)
     }
-    setCurrentPassword('')
-    setNewPassword('')
-    setConfirmPassword('')
-    setPasswordMsg({
-      type: 'success',
-      text: 'Vault password updated successfully! Click "Save Changes" on the top bar to apply live.',
-    })
   }
 
   // Clean support phone number to extract 10 digits
@@ -319,10 +329,11 @@ export default function SettingsModule() {
 
             <button
               type="submit"
-              className="w-full py-2 px-4 rounded-xl bg-[#1c3624] hover:bg-[#14281a] text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-98 flex items-center justify-center gap-1.5"
+              disabled={updatingPassword}
+              className="w-full py-2 px-4 rounded-xl bg-[#1c3624] hover:bg-[#14281a] text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-98 flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
               <Lock size={13} />
-              <span>Update Password</span>
+              <span>{updatingPassword ? 'Updating Password...' : 'Update Password'}</span>
             </button>
           </form>
         </div>

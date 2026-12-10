@@ -8,95 +8,86 @@ import Link from 'next/link'
 
 export default function AdminLoginPage() {
   const router = useRouter()
-  const { store } = useStore()
+  const { store, refreshStore } = useStore()
   const [passcode, setPasscode] = useState('')
   const [showPasscode, setShowPasscode] = useState(false)
   const [rememberMe, setRememberMe] = useState(true)
-  const [error, setError] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [deviceRemembered, setDeviceRemembered] = useState(false)
 
-  // Prefetch admin dashboard immediately so entry is instantaneous
+  // Clean legacy client storage and check server-verified HttpOnly session
   useEffect(() => {
-    router.prefetch('/admin')
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search)
-      const isLoggedOut = params.get('logged_out') === '1'
-      const isRemembered =
-        localStorage.getItem('varna_remember_device') === 'true' &&
-        Boolean(localStorage.getItem('varna_admin_token'))
+    if (typeof window === 'undefined') return
 
-      setDeviceRemembered(isRemembered)
+    // Clear any legacy token keys from older versions
+    sessionStorage.removeItem('varna_admin_session')
+    sessionStorage.removeItem('varna_admin_token')
+    localStorage.removeItem('varna_admin_token')
+    localStorage.removeItem('varna_remember_device')
+    localStorage.removeItem('varna_admin_authenticated')
 
-      if (isRemembered && !isLoggedOut) {
-        const token = localStorage.getItem('varna_admin_token') || ''
-        sessionStorage.setItem('varna_admin_session', 'true')
-        sessionStorage.setItem('varna_admin_token', token)
-        document.cookie = `varna_admin_session=authenticated; path=/; max-age=31536000; SameSite=Lax`
-        router.replace('/admin')
+    const params = new URLSearchParams(window.location.search)
+    const isLoggedOut = params.get('logged_out') === '1'
+
+    let active = true
+    async function checkSession() {
+      try {
+        const res = await fetch('/api/admin/auth', {
+          cache: 'no-store',
+          credentials: 'include',
+        })
+        if (!res.ok) return
+        const data = await res.json()
+        if (!active) return
+
+        if (data.authenticated) {
+          setDeviceRemembered(Boolean(data.rememberMe))
+          if (!isLoggedOut) {
+            await refreshStore()
+            router.replace('/admin')
+          }
+        }
+      } catch {
+        // Stay on login form if session probe fails
       }
     }
-  }, [router])
+
+    checkSession()
+    return () => {
+      active = false
+    }
+  }, [router, refreshStore])
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
     setLoading(true)
-    setError(false)
+    setErrorMsg(null)
 
     try {
-      // Server-side verification — sets HttpOnly cookie for Edge Middleware
       const res = await fetch('/api/admin/auth', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() }),
+        body: JSON.stringify({ passcode: passcode.trim(), rememberMe }),
       })
 
       if (res.ok) {
-        const data = await res.json()
-        if (typeof window !== 'undefined') {
-          const token = data.token || passcode.trim()
-          sessionStorage.setItem('varna_admin_session', 'true')
-          sessionStorage.setItem('varna_admin_token', token)
-          localStorage.setItem('varna_admin_authenticated', 'true')
-          if (rememberMe) {
-            localStorage.setItem('varna_remember_device', 'true')
-            localStorage.setItem('varna_admin_token', token)
-            document.cookie = `varna_admin_session=authenticated; path=/; max-age=31536000; SameSite=Lax`
-          } else {
-            localStorage.removeItem('varna_remember_device')
-            localStorage.removeItem('varna_admin_token')
-            document.cookie = `varna_admin_session=authenticated; path=/; max-age=86400; SameSite=Lax`
-          }
-        }
+        await refreshStore()
         router.push('/admin')
+        return
+      }
+
+      const errData = await res.json().catch(() => ({}))
+      if (res.status === 429) {
+        setErrorMsg(errData.error || 'Too many login attempts. Please wait a few minutes.')
       } else {
-        setError(true)
-        setLoading(false)
+        setErrorMsg('Invalid passcode. Please verify and try again.')
       }
     } catch {
-      // Fallback: client-side check against store passcode (offline/local dev)
-      const masterPasscode = store.settings?.passcode || 'varna2026'
-      if (passcode.trim() === masterPasscode) {
-        if (typeof window !== 'undefined') {
-          const token = passcode.trim()
-          sessionStorage.setItem('varna_admin_session', 'true')
-          sessionStorage.setItem('varna_admin_token', token)
-          localStorage.setItem('varna_admin_authenticated', 'true')
-          if (rememberMe) {
-            localStorage.setItem('varna_remember_device', 'true')
-            localStorage.setItem('varna_admin_token', token)
-            document.cookie = `varna_admin_session=authenticated; path=/; max-age=31536000; SameSite=Lax`
-          } else {
-            localStorage.removeItem('varna_remember_device')
-            localStorage.removeItem('varna_admin_token')
-            document.cookie = `varna_admin_session=authenticated; path=/; max-age=86400; SameSite=Lax`
-          }
-        }
-        router.push('/admin')
-      } else {
-        setError(true)
-        setLoading(false)
-      }
+      setErrorMsg('Unable to connect to authentication server. Please try again.')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -158,13 +149,13 @@ export default function AdminLoginPage() {
                   value={passcode}
                   onChange={(e) => {
                     setPasscode(e.target.value)
-                    setError(false)
+                    setErrorMsg(null)
                   }}
                   placeholder="Enter vault passcode..."
                   autoFocus
                   required
                   className={`w-full bg-white border rounded-xl py-3 pl-10 pr-11 text-sm text-[#142319] placeholder-[#8c978f] focus:outline-hidden transition-all ${
-                    error
+                    errorMsg
                       ? 'border-red-500 ring-2 ring-red-500/20'
                       : 'border-[#ded7cb] focus:border-[#1c3624] focus:ring-1 focus:ring-[#1c3624]'
                   }`}
@@ -183,9 +174,9 @@ export default function AdminLoginPage() {
                   {showPasscode ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
-              {error && (
+              {errorMsg && (
                 <p className="text-xs text-[#b84840] mt-1.5 font-medium flex items-center gap-1">
-                  <span>Invalid passcode. Please verify and try again.</span>
+                  <span>{errorMsg}</span>
                 </p>
               )}
             </div>
@@ -213,9 +204,11 @@ export default function AdminLoginPage() {
                 <span>✓ This device is remembered</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    localStorage.removeItem('varna_remember_device')
-                    localStorage.removeItem('varna_admin_token')
+                  onClick={async () => {
+                    await fetch('/api/admin/auth', {
+                      method: 'DELETE',
+                      credentials: 'include',
+                    }).catch(() => {})
                     setDeviceRemembered(false)
                   }}
                   className="text-[10px] text-[#b84840] hover:underline font-semibold cursor-pointer"

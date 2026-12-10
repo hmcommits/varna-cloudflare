@@ -2,6 +2,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import { StoreState, EnquiryItem } from '@/types/store'
 import { defaultStoreData } from '@/data/defaultStoreData'
+import { reconcileStoreCategories } from '@/lib/categoryUtils'
 
 const LOCAL_STORAGE_KEY = 'varna_store_data_v4'
 
@@ -18,17 +19,50 @@ const DEFAULT_BRAND_LOGO =
 
 function sanitizeStoreLogo(data: StoreState): StoreState {
   if (!data) return data
-  const currentLogo = data.settings?.logoUrl || ''
+  let cleaned = { ...data }
+  if (cleaned.settings) {
+    const restSettings = { ...cleaned.settings }
+    delete restSettings.passcode
+    cleaned = { ...cleaned, settings: restSettings }
+  }
+  const currentLogo = cleaned.settings?.logoUrl || ''
   if (!currentLogo || OLD_LOGOS.some((old) => currentLogo.includes(old))) {
-    return {
-      ...data,
+    cleaned = {
+      ...cleaned,
       settings: {
-        ...data.settings,
+        ...cleaned.settings,
         logoUrl: DEFAULT_BRAND_LOGO,
       },
     }
   }
-  return data
+  if (cleaned.categories && Array.isArray(cleaned.categories)) {
+    cleaned.categories = cleaned.categories.map((c) => ({
+      ...c,
+      title: typeof c.title === 'string' ? c.title.trim() : c.title,
+    }))
+  }
+  if (cleaned.products && Array.isArray(cleaned.products)) {
+    cleaned.products = cleaned.products.map((p) => ({
+      ...p,
+      category: typeof p.category === 'string' ? p.category.trim() : p.category,
+    }))
+  }
+  cleaned = reconcileStoreCategories(cleaned)
+  return cleaned
+}
+
+/**
+ * Strips private customer enquiries and secrets before persisting public catalog cache in localStorage.
+ */
+function sanitizeForLocalCache(data: StoreState): StoreState {
+  const cleaned = sanitizeStoreLogo(data)
+  const settings = cleaned.settings ? { ...cleaned.settings } : cleaned.settings
+  if (settings) delete settings.passcode
+  return {
+    ...cleaned,
+    settings,
+    enquiries: [],
+  }
 }
 
 export interface ActiveViewingProduct {
@@ -54,6 +88,7 @@ interface StoreContextType {
   isLoading: boolean
   globalPreviewMode: boolean
   setGlobalPreviewMode: (enabled: boolean) => void
+  refreshStore: () => Promise<StoreState | null>
   updateDraft: (updater: (prev: StoreState) => StoreState) => void
   saveDraft: (overrideDraft?: StoreState) => Promise<boolean>
   discardDraft: () => void
@@ -70,33 +105,6 @@ interface StoreContextType {
 }
 
 const StoreContext = createContext<StoreContextType | undefined>(undefined)
-
-/**
- * Returns the admin token from sessionStorage if authenticated.
- * Safe for all browsers — returns null when sessionStorage is unavailable.
- */
-function getAdminToken(): string | null {
-  try {
-    if (typeof window !== 'undefined') {
-      const sessionToken = sessionStorage.getItem('varna_admin_token')
-      if (sessionToken) return sessionToken
-
-      const localToken = localStorage.getItem('varna_admin_token')
-      if (localToken) return localToken
-
-      const isAuth =
-        sessionStorage.getItem('varna_admin_session') === 'true' ||
-        localStorage.getItem('varna_admin_authenticated') === 'true' ||
-        localStorage.getItem('varna_remember_device') === 'true'
-      if (isAuth) {
-        return 'varna2026'
-      }
-    }
-  } catch {
-    // sessionStorage may throw in some restricted contexts
-  }
-  return null
-}
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [store, setStore] = useState<StoreState>(defaultStoreData)
@@ -117,6 +125,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }
     }
+  }, [])
+
+  const refreshStore = useCallback(async (): Promise<StoreState | null> => {
+    try {
+      const res = await fetch('/api/admin/store', {
+        cache: 'no-store',
+        credentials: 'include',
+      })
+      if (res.ok) {
+        const rawRemote: StoreState = await res.json()
+        if (rawRemote && Array.isArray(rawRemote.products)) {
+          const remoteData = sanitizeStoreLogo(rawRemote)
+          setStore(remoteData)
+          setDraft(remoteData)
+          try {
+            if (typeof window !== 'undefined') {
+              localStorage.setItem(
+                LOCAL_STORAGE_KEY,
+                JSON.stringify(sanitizeForLocalCache(remoteData))
+              )
+            }
+          } catch {
+            // localStorage may be full or restricted in some browsers
+          }
+          return remoteData
+        }
+      }
+    } catch (err) {
+      console.warn('Could not fetch from server API, using local fallback:', err)
+    }
+    return null
   }, [])
 
   // 1. Initial Load: Stale-While-Revalidate (Instant 0ms first-time and returning load speed)
@@ -143,45 +182,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Instantly hydrate storefront so first-time visitors see products in 0ms without waiting
-    const cleanInitial = sanitizeStoreLogo(initialSeed)
+    const cleanInitial = sanitizeForLocalCache(initialSeed)
     setStore(cleanInitial)
     setDraft(cleanInitial)
     setIsLoading(false)
 
-    async function loadInitialData() {
-      try {
-        // If admin is authenticated, send token so server returns full data
-        // (including settings.passcode needed for password change in SettingsModule)
-        const adminToken = getAdminToken()
-        const headers: Record<string, string> = {}
-        if (adminToken) {
-          headers['x-admin-token'] = adminToken
-        }
-
-        const res = await fetch('/api/admin/store', { headers })
-        if (res.ok) {
-          const rawRemote: StoreState = await res.json()
-          if (rawRemote && Array.isArray(rawRemote.products)) {
-            const remoteData = sanitizeStoreLogo(rawRemote)
-            setStore(remoteData)
-            setDraft(remoteData)
-            try {
-              if (typeof window !== 'undefined') {
-                localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(remoteData))
-              }
-            } catch {
-              // localStorage may be full or restricted in some browsers
-            }
-            return
-          }
-        }
-      } catch (err) {
-        console.warn('Could not fetch from server API, using local fallback:', err)
-      }
-    }
-
-    loadInitialData()
-  }, [])
+    refreshStore()
+  }, [refreshStore])
 
   // 2. Update Draft (In-memory staging buffer)
   const updateDraft = useCallback((updater: (prev: StoreState) => StoreState) => {
@@ -192,26 +199,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     })
   }, [])
 
-  // 3. Save Draft -> Commit to Server API (MongoDB Atlas) & LocalStorage
+  // 3. Save Draft -> Commit to Server API (MongoDB Atlas) & LocalStorage (cookie-authenticated)
   const saveDraft = useCallback(async (overrideDraft?: StoreState): Promise<boolean> => {
     setIsSaving(true)
     try {
       const dataToSave = overrideDraft || draft
-      const updatedDraft = {
+      const updatedDraft = sanitizeStoreLogo({
         ...dataToSave,
         lastUpdated: new Date().toISOString(),
-      }
-
-      const adminToken =
-        getAdminToken() ||
-        updatedDraft.settings?.passcode ||
-        'varna2026'
+      })
 
       const res = await fetch('/api/admin/store', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'x-admin-token': adminToken,
         },
         body: JSON.stringify(updatedDraft),
       })
@@ -222,7 +224,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setIsDirty(false)
         try {
           if (typeof window !== 'undefined') {
-            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updatedDraft))
+            localStorage.setItem(
+              LOCAL_STORAGE_KEY,
+              JSON.stringify(sanitizeForLocalCache(updatedDraft))
+            )
           }
         } catch {
           // localStorage quota exceeded — non-fatal
@@ -324,6 +329,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isLoading,
         globalPreviewMode,
         setGlobalPreviewMode,
+        refreshStore,
         updateDraft,
         saveDraft,
         discardDraft,

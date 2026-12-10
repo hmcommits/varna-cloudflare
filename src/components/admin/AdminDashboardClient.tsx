@@ -110,9 +110,11 @@ export default function AdminDashboardPage() {
     isLoading,
     saveDraft,
     discardDraft,
+    refreshStore,
   } = useStore()
 
   const [authenticated, setAuthenticated] = useState<boolean | null>(null)
+  const [rememberedDevice, setRememberedDevice] = useState(false)
   const [activeTab, setActiveTab] = useState<TabId>('dashboard')
   const [pendingTab, setPendingTab] = useState<TabId | null>(null)
   const [unsavedModalOpen, setUnsavedModalOpen] = useState(false)
@@ -190,35 +192,53 @@ export default function AdminDashboardPage() {
   const totalSearchResults =
     searchProducts.length + searchCategories.length + searchEnquiries.length
 
-  // Auth gate check
+  // Auth gate check via server-verified HttpOnly session cookie
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const isAuth = sessionStorage.getItem('varna_admin_session') === 'true'
-      const isRemembered =
-        localStorage.getItem('varna_remember_device') === 'true' &&
-        Boolean(localStorage.getItem('varna_admin_token'))
+    if (typeof window === 'undefined') return
 
-      if (isRemembered && !isAuth) {
-        // Auto-restore session for remembered device
-        const token = localStorage.getItem('varna_admin_token') || ''
-        sessionStorage.setItem('varna_admin_session', 'true')
-        sessionStorage.setItem('varna_admin_token', token)
-        setAuthenticated(true)
-        document.cookie = `varna_admin_session=authenticated; path=/; max-age=31536000; SameSite=Lax`
-        return
-      }
+    // Clean any legacy client-side auth storage keys
+    sessionStorage.removeItem('varna_admin_session')
+    sessionStorage.removeItem('varna_admin_token')
+    localStorage.removeItem('varna_admin_token')
+    localStorage.removeItem('varna_remember_device')
+    localStorage.removeItem('varna_admin_authenticated')
 
-      if (!isAuth) {
-        router.replace('/admin/login')
-      } else {
+    let active = true
+    async function verifyAndHydrate() {
+      try {
+        const res = await fetch('/api/admin/auth', {
+          cache: 'no-store',
+          credentials: 'include',
+        })
+        if (!res.ok) {
+          router.replace('/admin/login')
+          return
+        }
+        const data = await res.json()
+        if (!active) return
+
+        if (!data.authenticated) {
+          router.replace('/admin/login')
+          return
+        }
+
+        // Load full admin dataset (including enquiries) now that session cookie is verified
+        await refreshStore()
+        if (!active) return
+        setRememberedDevice(Boolean(data.rememberMe))
         setAuthenticated(true)
-        // Ensure edge middleware cookie is set for multi-tab/device support
-        if (!document.cookie.includes('varna_admin_session=authenticated')) {
-          document.cookie = `varna_admin_session=authenticated; path=/; max-age=31536000; SameSite=Lax`
+      } catch {
+        if (active) {
+          router.replace('/admin/login')
         }
       }
     }
-  }, [router])
+
+    verifyAndHydrate()
+    return () => {
+      active = false
+    }
+  }, [router, refreshStore])
 
   // Prevent accidental browser tab close if dirty
   useEffect(() => {
@@ -254,7 +274,6 @@ export default function AdminDashboardPage() {
 
     const handlePopState = () => {
       const currentTab = activeTabRef.current
-      const isRemembered = localStorage.getItem('varna_remember_device') === 'true'
 
       if (currentTab !== 'dashboard') {
         // Back clicked from any sub-tab (Products, Categories, Settings, etc.) -> Return to Dashboard
@@ -267,7 +286,7 @@ export default function AdminDashboardPage() {
       }
 
       // If user is currently on Dashboard:
-      if (isRemembered) {
+      if (rememberedDevice) {
         // Device is remembered: push guard back so we don't leave page, show graceful exit modal
         window.history.pushState({ tab: 'dashboard', guard: true }, '', '/admin')
         setShowExitModal(true)
@@ -281,7 +300,7 @@ export default function AdminDashboardPage() {
     return () => {
       window.removeEventListener('popstate', handlePopState)
     }
-  }, [authenticated, router])
+  }, [authenticated, rememberedDevice, router])
 
   // Centralized tab transition maintaining history stack
   const applyTabSwitch = (targetTab: TabId) => {
@@ -355,18 +374,26 @@ export default function AdminDashboardPage() {
     }, 3500)
   }
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     if (isDirty) {
       if (!confirm('You have unsaved changes. Logging out will discard them. Continue?')) {
         return
       }
     }
+    try {
+      await fetch('/api/admin/auth', {
+        method: 'DELETE',
+        credentials: 'include',
+      })
+    } catch {
+      // Safe fallback
+    }
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('varna_admin_session')
       sessionStorage.removeItem('varna_admin_token')
+      localStorage.removeItem('varna_admin_token')
+      localStorage.removeItem('varna_remember_device')
       localStorage.removeItem('varna_admin_authenticated')
-      // Clear the edge middleware cookie
-      document.cookie = 'varna_admin_session=; path=/; max-age=0; SameSite=Lax'
     }
     router.replace('/admin/login?logged_out=1')
   }

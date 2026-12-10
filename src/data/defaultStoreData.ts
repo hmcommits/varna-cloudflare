@@ -13,7 +13,6 @@ export const defaultStoreData: StoreState = {
     copyrightText: '© 2026 Varna. All rights reserved. Crafted for comfort, curated to impress.',
     logoUrl:
       'https://res.cloudinary.com/o6jv6xte/image/upload/v1793872122/varna_store/logo/varna-brandmark-transparent-v3.webp',
-    passcode: 'varna2026',
     storeStatus: 'Online',
     instagramHandle: 'varna_prints_',
     instagramUrl: 'https://www.instagram.com/varna_prints_/',

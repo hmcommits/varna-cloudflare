@@ -48,6 +48,7 @@ export default function EnquiriesModule() {
     try {
       await fetch('/api/admin/enquiry', {
         method: 'PATCH',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, status: newStatus }),
       })
@@ -68,6 +69,7 @@ export default function EnquiriesModule() {
     try {
       await fetch('/api/admin/enquiry', {
         method: 'PATCH',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id, completed: nextCompleted }),
       })
@@ -84,6 +86,7 @@ export default function EnquiriesModule() {
       try {
         await fetch(`/api/admin/enquiry?id=${encodeURIComponent(id)}`, {
           method: 'DELETE',
+          credentials: 'include',
         })
       } catch (err) {
         console.warn('Could not sync deletion to API:', err)
