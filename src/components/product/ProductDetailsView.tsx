@@ -1,5 +1,5 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -26,6 +26,7 @@ import {
 import { useStore } from '@/context/StoreContext'
 import { useCart } from '@/context/CartContext'
 import { ProductColor, Product } from '@/types/store'
+import { isProductInActiveCategories } from '@/lib/categoryUtils'
 
 
 const topsSizeChart = [
@@ -373,6 +374,21 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
     colorHex: selectedColor?.hex || '#1c3624',
   }
   const currentImage = galleryImages[safeImageIndex] || galleryImages[0] || fallbackImg
+
+  // People Also Buy (strictly from active store categories set in admin panel)
+  const relatedProducts = useMemo(() => {
+    const activeCatTitles = (activeStore.categories || [])
+      .filter((c) => c.visible !== false)
+      .map((c) => c.title.trim())
+      .filter(Boolean)
+
+    return (activeStore.products || [])
+      .filter((p) => {
+        if (p.id === product.id) return false
+        return isProductInActiveCategories(p.category, activeCatTitles)
+      })
+      .slice(0, 3)
+  }, [activeStore.products, activeStore.categories, product.id])
 
   // Shimmer skeleton during initial store load
   if (isLoading) {
@@ -1242,7 +1258,7 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
         </section>
 
         {/* PEOPLE ALSO BUY SECTION */}
-        {activeStore.products?.filter((p) => p.id !== product.id).length > 0 ? (
+        {relatedProducts.length > 0 ? (
           <section className="mt-14 sm:mt-20 pt-10 border-t border-[#e8d5b7]/60">
             <div className="flex items-end justify-between mb-6">
               <div>
@@ -1256,10 +1272,7 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {activeStore.products
-                .filter((p) => p.id !== product.id)
-                .slice(0, 3)
-                .map((p) => (
+              {relatedProducts.map((p) => (
                   <div
                     key={p.id}
                     onClick={() => {

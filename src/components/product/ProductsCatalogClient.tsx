@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo, Suspense } from 'react'
+import React, { useState, useMemo, useEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import {
@@ -13,6 +13,7 @@ import {
   Package,
 } from 'lucide-react'
 import ProductCard from '@/components/ui/ProductCard'
+import { areCategoriesMatching, isProductInActiveCategories } from '@/lib/categoryUtils'
 import { useStore } from '@/context/StoreContext'
 import { Product } from '@/types/store'
 
@@ -42,39 +43,44 @@ function ProductCatalogContent() {
     }
   }
 
-  // Derive unique categories dynamically from both store categories and active products
+  // Reset category filter to 'All' if selected category is not active in the admin panel
+  useEffect(() => {
+    const definedCategories = (activeStore.categories || [])
+      .filter((c) => c.visible !== false)
+      .map((c) => c.title.trim())
+      .filter(Boolean)
+
+    if (
+      selectedCategory !== 'All' &&
+      definedCategories.length > 0 &&
+      !definedCategories.some((c) => areCategoriesMatching(c, selectedCategory))
+    ) {
+      setSelectedCategory('All')
+    }
+  }, [activeStore.categories, selectedCategory])
+
+  // Derive unique categories dynamically STRICTLY from active store categories set in admin panel
   const categoryOptions = useMemo(() => {
     const list: { name: string; count: number }[] = []
 
-    // Map of product counts per category
-    const countMap = new Map<string, number>()
-    for (const p of products) {
-      const cat = p.category?.trim() || 'Uncategorized'
-      countMap.set(cat, (countMap.get(cat) || 0) + 1)
-    }
-
-    // 1. Defined store categories
+    // 1. Strictly ONLY active categories from the admin panel (visible !== false)
     const definedCategories = (activeStore.categories || [])
       .filter((c) => c.visible !== false)
-      .map((c) => c.title)
+      .map((c) => c.title.trim())
+      .filter(Boolean)
 
-    // 2. Additional product categories not in defined categories
-    const extraCategories = Array.from(countMap.keys()).filter(
-      (cat) => !definedCategories.some((d) => d.toLowerCase() === cat.toLowerCase())
-    )
-
-    const allCategories = Array.from(new Set([...definedCategories, ...extraCategories]))
+    // Filter products that belong to active categories
+    const visibleProducts =
+      definedCategories.length > 0
+        ? products.filter((p) => isProductInActiveCategories(p.category, definedCategories))
+        : products
 
     // Add 'All' first
-    list.push({ name: 'All', count: products.length })
+    list.push({ name: 'All', count: visibleProducts.length })
 
-    for (const cat of allCategories) {
+    for (const cat of definedCategories) {
       // Count matching products
-      const count = products.filter((p) => {
-        const pCat = p.category?.toLowerCase() || ''
-        const cLow = cat.toLowerCase()
-        return pCat === cLow || pCat.includes(cLow) || cLow.includes(pCat)
-      }).length
+      const count = visibleProducts.filter((p) => areCategoriesMatching(p.category, cat)).length
 
       list.push({ name: cat, count })
     }
@@ -84,14 +90,20 @@ function ProductCatalogContent() {
 
   // Filter and sort products
   const filteredProducts = useMemo(() => {
+    const definedCategories = (activeStore.categories || [])
+      .filter((c) => c.visible !== false)
+      .map((c) => c.title.trim())
+      .filter(Boolean)
+
     let result = products.filter((p) => {
+      // 0. Only show products in the storefront grid if their category is active in the admin panel
+      if (definedCategories.length > 0) {
+        if (!isProductInActiveCategories(p.category, definedCategories)) return false
+      }
+
       // 1. Category Filter
       if (selectedCategory !== 'All') {
-        const pCat = p.category?.toLowerCase() || ''
-        const targetCat = selectedCategory.toLowerCase()
-        const matchesCategory =
-          pCat === targetCat || pCat.includes(targetCat) || targetCat.includes(pCat)
-        if (!matchesCategory) return false
+        if (!areCategoriesMatching(p.category, selectedCategory)) return false
       }
 
       // 2. Search Query Filter
@@ -123,7 +135,7 @@ function ProductCatalogContent() {
     })
 
     return result
-  }, [products, selectedCategory, searchQuery, sortBy])
+  }, [products, selectedCategory, searchQuery, sortBy, activeStore.categories])
 
   return (
     <div className="min-h-screen bg-[#faf8f4] py-6 sm:py-10 px-4 sm:px-6 lg:px-8">

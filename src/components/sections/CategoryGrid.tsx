@@ -4,34 +4,13 @@ import Image from 'next/image'
 import { ArrowRight } from 'lucide-react'
 import { useStore } from '@/context/StoreContext'
 
-const DEFAULT_CATEGORIES = [
-  { id: '1', title: 'Shirts', image: '/images/categories/shirts.webp', visible: true },
-  { id: '2', title: 'Tops & Blouses', image: '/images/categories/tops-blouses.webp', visible: true },
-  { id: '3', title: 'T-Shirts & Jerseys', image: '/images/categories/tshirts-jerseys.webp', visible: true },
-  { id: '4', title: 'Dresses', image: '/images/categories/dresses.webp', visible: true },
-  { id: '5', title: 'Jeans & Trousers', image: '/images/categories/jeans-trousers.webp', visible: true },
-  { id: '6', title: 'Co-ord Sets', image: '/images/categories/coord-sets.webp', visible: true },
-]
-
 export default function CategoryGrid() {
   const { activeStore, selectCatalogFilter } = useStore()
-  const rawCategories = activeStore.categories?.length
-    ? activeStore.categories
-    : DEFAULT_CATEGORIES
-
-  const categories = rawCategories.filter((c) => c.visible !== false)
+  // Strictly ONLY categories set and marked active (visible !== false) in the admin panel
+  const categories = (activeStore.categories || []).filter((c) => c.visible !== false)
 
   const handleCategorySelect = (title: string) => {
-    // Map composite names like "T-Shirts & Jerseys" -> "T-Shirts" or direct title
-    let targetFilter = title
-    if (title.includes('T-Shirt')) targetFilter = 'T-Shirts'
-    else if (title.includes('Shirt')) targetFilter = 'Shirts'
-    else if (title.includes('Jeans')) targetFilter = 'Jeans'
-    else if (title.includes('Dress')) targetFilter = 'Dresses'
-    else if (title.includes('Top')) targetFilter = 'Tops'
-    else if (title.includes('Co-ord')) targetFilter = 'Co-ord Sets'
-
-    selectCatalogFilter(targetFilter, true)
+    selectCatalogFilter(title.trim(), true)
   }
 
   // Scroll into view if #collections hash is targeted
@@ -44,6 +23,11 @@ export default function CategoryGrid() {
       return () => clearTimeout(timer)
     }
   }, [])
+
+  // If no active categories configured in admin panel, do not render section
+  if (categories.length === 0) {
+    return null
+  }
 
   return (
     <section id="collections" className="bg-[#faf8f4] py-10 md:py-16 px-4 scroll-mt-20">
