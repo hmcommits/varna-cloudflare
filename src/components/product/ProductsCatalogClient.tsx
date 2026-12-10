@@ -403,6 +403,7 @@ function ProductCatalogContent() {
                 gender={p.gender}
                 customization={p.customization}
                 hasColorPricing={p.hasColorPricing}
+                priceMode={p.priceMode}
               />
             ))}
           </div>

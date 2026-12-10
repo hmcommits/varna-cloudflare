@@ -292,6 +292,7 @@ export default function NewArrivals() {
                   gender={p.gender}
                   customization={p.customization}
                   hasColorPricing={p.hasColorPricing}
+                  priceMode={p.priceMode}
                 />
               ))}
 

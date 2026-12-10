@@ -19,6 +19,7 @@ export interface ProductCardProps {
   gender?: string
   customization?: CustomizationConfig
   hasColorPricing?: boolean
+  priceMode?: 'same' | 'by_color' | 'by_photo'
   fullWidth?: boolean
   className?: string
 }
@@ -42,6 +43,7 @@ export default function ProductCard({
   badge,
   customization,
   hasColorPricing,
+  priceMode,
   fullWidth = false,
   className = '',
 }: ProductCardProps) {
@@ -82,7 +84,7 @@ export default function ProductCard({
     (selectedColorIdx !== null ? normalizedColors[selectedColorIdx] : normalizedColors[0]) || null
   const displayImage = activeColor?.image || firstUploadedImage
 
-  const isColorPricing = Boolean(hasColorPricing)
+  const isColorPricing = priceMode ? priceMode !== 'same' : Boolean(hasColorPricing)
   const firstColorWithPrice = normalizedColors.find((c) => c.price && c.price > 0)
 
   // Dynamically resolve price of the currently shown color
@@ -236,7 +238,10 @@ export default function ProductCard({
           <div className="flex items-center gap-1 mb-2">
             <Star size={11} className="fill-[#c47d2b] text-[#c47d2b] flex-shrink-0" />
             <span className="text-[10px] font-medium text-[#63574a]">
-              {rating} <span className="text-[#9e9080]">({reviewCount})</span>
+              {rating !== undefined && rating !== null && String(rating).trim() !== '' ? rating : 4.5}{' '}
+              <span className="text-[#9e9080]">
+                ({reviewCount !== undefined && reviewCount !== null && String(reviewCount).trim() !== '' ? reviewCount : 10})
+              </span>
             </span>
           </div>
         </div>

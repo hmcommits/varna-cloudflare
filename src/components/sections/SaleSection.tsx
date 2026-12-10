@@ -145,6 +145,7 @@ export default function SaleSection() {
                   gender={p.gender}
                   customization={p.customization}
                   hasColorPricing={p.hasColorPricing}
+                  priceMode={p.priceMode}
                 />
               </div>
             )

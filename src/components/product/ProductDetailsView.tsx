@@ -109,24 +109,64 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
   const colors: ProductColor[] =
     product.colors?.length > 0 ? product.colors : [{ id: 'c1', name: 'Default', hex: '#111', image: '' }]
 
-  // Deduplicate colors by hex to avoid multiple buttons for the same shade
+  // Deduplicate colors by name & hex so multiple photos of the same color don't produce duplicate swatch buttons
   const uniqueColors: ProductColor[] = Array.from(
-    new Map(colors.map((c) => [(c.hex || '').toLowerCase().trim(), c])).values()
+    new Map(
+      colors.map((c) => {
+        const key = ((c.name || '').trim() + ':::' + (c.hex || '').trim()).toLowerCase()
+        return [key, c]
+      })
+    ).values()
   )
-
-  const availableSizes =
-    product.sizes && product.sizes.length > 0
-      ? product.sizes
-      : ['S', 'M', 'L', 'XL', 'XXL']
 
   const [selectedColor, setSelectedColor] = useState<ProductColor>(
     uniqueColors[0] || colors[0] || { id: 'c1', name: 'Standard', hex: '#1c3624', image: '' }
   )
   const [selectedImageIndex, setSelectedImageIndex] = useState(0)
+
+  // Dynamically resolve available sizes: per-photo, per-color, or universal
+  const availableSizes = useMemo(() => {
+    // 1. Photo-specific mode: resolve sizes from the currently active photo
+    if (product.sizeMode === 'by_photo') {
+      const activePhoto = product.colors?.[selectedImageIndex]
+      if (activePhoto?.sizes && activePhoto.sizes.length > 0) {
+        return activePhoto.sizes
+      }
+    }
+
+    // 2. Color-specific mode (sizeMode === 'by_color' or hasColorSizes: true)
+    if (product.sizeMode === 'by_color' || product.hasColorSizes) {
+      if (selectedColor?.sizes && selectedColor.sizes.length > 0) {
+        return selectedColor.sizes
+      }
+      const matched = product.colors?.find(
+        (c) =>
+          c.id === selectedColor?.id ||
+          (c.name && selectedColor?.name && c.name.trim().toLowerCase() === selectedColor.name.trim().toLowerCase()) ||
+          (c.hex && selectedColor?.hex && c.hex.trim().toLowerCase() === selectedColor.hex.trim().toLowerCase())
+      )
+      if (matched?.sizes && matched.sizes.length > 0) {
+        return matched.sizes
+      }
+    }
+
+    // 3. Fallback to universal product sizes
+    return product.sizes && product.sizes.length > 0
+      ? product.sizes
+      : ['S', 'M', 'L', 'XL', 'XXL']
+  }, [product.sizeMode, product.hasColorSizes, product.sizes, product.colors, selectedColor, selectedImageIndex])
+
   const [selectedSize, setSelectedSize] = useState(availableSizes[0] || 'M')
   const [quantity, setQuantity] = useState(1)
   const [isBulkOrder, setIsBulkOrder] = useState(false)
   const [showSizeModal, setShowSizeModal] = useState(false)
+
+  // Automatically adjust selectedSize if user selects a color that does not offer the currently active size
+  useEffect(() => {
+    if (availableSizes.length > 0 && !availableSizes.includes(selectedSize)) {
+      setSelectedSize(availableSizes[0])
+    }
+  }, [availableSizes, selectedSize])
 
   // Re-synchronize selectedColor when product is fetched / changed
   useEffect(() => {
@@ -145,21 +185,28 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
   const [selectedCustomOptionIds, setSelectedCustomOptionIds] = useState<string[]>([])
   const [customNotes, setCustomNotes] = useState('')
 
-  const isColorPricing = Boolean(product.hasColorPricing)
+  const isPhotoPricing = product.priceMode === 'by_photo'
+  const isColorPricing =
+    product.priceMode === 'by_color' || (!product.priceMode && Boolean(product.hasColorPricing))
   const firstColorWithPrice = uniqueColors.find((c) => c.price && c.price > 0)
+  const activePhoto = colors[selectedImageIndex] || colors[0]
 
-  // Dynamically resolve price of the currently active / shown color
+  // Dynamically resolve price: per-photo, per-color, or universal
   const activeColorPrice = selectedColor?.price || firstColorWithPrice?.price
   const price =
-    isColorPricing && activeColorPrice && activeColorPrice > 0
+    isPhotoPricing && activePhoto?.price && activePhoto.price > 0
+      ? activePhoto.price
+      : isColorPricing && activeColorPrice && activeColorPrice > 0
       ? activeColorPrice
       : product.price && product.price > 0
       ? product.price
-      : activeColorPrice || 999
+      : activePhoto?.price || activeColorPrice || 999
 
   const activeColorOrig = selectedColor?.originalPrice || firstColorWithPrice?.originalPrice
   const originalPrice =
-    isColorPricing && activeColorOrig && activeColorOrig > 0
+    isPhotoPricing && activePhoto?.originalPrice && activePhoto.originalPrice > 0
+      ? activePhoto.originalPrice
+      : isColorPricing && activeColorOrig && activeColorOrig > 0
       ? activeColorOrig
       : product.originalPrice && product.originalPrice > 0
       ? product.originalPrice
@@ -183,17 +230,21 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
   const [touchEndX, setTouchEndX] = useState<number | null>(null)
   const [touchEndY, setTouchEndY] = useState<number | null>(null)
 
-  // Build gallery dynamically from product colors with color hex and name
-  const galleryImages = colors.map((c, i) => ({
-    src:
-      c.image ||
-      'https://res.cloudinary.com/o6jv6xte/image/upload/v1793532655/varna_store/products/linen-shirt-terracotta.webp',
-    alt: `${product.name} - ${c.name}`,
-    label: c.name,
-    badge: i === 0 ? 'Front Look' : i === 1 ? 'Fabric & Collar' : 'Editorial Drape',
-    colorId: c.id,
-    colorHex: c.hex,
-  }))
+  // Build gallery dynamically from product colors with color hex, name, and optional custom image label
+  const galleryImages = colors.map((c, i) => {
+    const defaultBadge = i === 0 ? 'Front Look' : i === 1 ? 'Fabric & Collar' : 'Editorial Drape'
+    const badge = c.imageLabel && c.imageLabel.trim() ? c.imageLabel.trim() : defaultBadge
+    return {
+      src:
+        c.image ||
+        'https://res.cloudinary.com/o6jv6xte/image/upload/v1793532655/varna_store/products/linen-shirt-terracotta.webp',
+      alt: `${product.name} - ${c.name}`,
+      label: c.name,
+      badge,
+      colorId: c.id,
+      colorHex: c.hex,
+    }
+  })
 
   // Auto-switch selectedColor when switching or swiping images
   const handleSelectImageIndex = (idx: number) => {
@@ -365,11 +416,12 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
 
   const safeImageIndex =
     selectedImageIndex < galleryImages.length ? selectedImageIndex : 0
+  const fallbackBadge = selectedColor?.imageLabel?.trim() || 'Front Look'
   const fallbackImg = {
     src: 'https://res.cloudinary.com/o6jv6xte/image/upload/v1793532655/varna_store/products/linen-shirt-terracotta.webp',
     alt: product.name || 'Product Image',
     label: selectedColor?.name || 'Standard',
-    badge: 'Front Look',
+    badge: fallbackBadge,
     colorId: selectedColor?.id || 'c1',
     colorHex: selectedColor?.hex || '#1c3624',
   }
@@ -450,21 +502,15 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
       {/* Breadcrumbs Navigation */}
       <div className="max-w-7xl mx-auto px-4 mb-4 sm:mb-6">
         <nav className="flex items-center gap-1.5 text-xs text-[#7d7062] flex-wrap" aria-label="Breadcrumb">
-          <button
-            type="button"
-            onClick={() => {
-              try {
-                router.push('/')
-              } catch {
-                window.location.href = '/'
-              }
-            }}
+          <Link
+            href="/"
+            prefetch={true}
             className="hover:text-[#1a2e1a] text-[#142319] flex items-center gap-1.5 transition-all font-semibold cursor-pointer py-1.5 px-2.5 -ml-2 rounded-lg bg-black/5 hover:bg-black/10 active:scale-95"
             aria-label="Back to Home"
           >
             <ArrowLeft size={14} className="text-[#1a2e1a]" />
             <span>Home</span>
-          </button>
+          </Link>
           <ChevronRight size={13} className="text-[#c4a675] shrink-0" />
           <Link
             href="/#men"
@@ -516,6 +562,7 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
                   />
                   <div className="absolute inset-x-0 bottom-0 bg-black/65 backdrop-blur-xs text-white text-[9px] text-center py-0.5 font-medium truncate px-1">
                     {img.badge}
+                    {isPhotoPricing && colors[idx]?.price ? ` • ₹${colors[idx].price}` : ''}
                   </div>
                 </button>
               ))}
@@ -641,13 +688,22 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
             <div className="flex items-center gap-3 mb-4 pb-4 border-b border-[#e8d5b7]/50">
               <div className="flex items-center gap-1 bg-[#1a2e1a]/10 px-2.5 py-1 rounded-full">
                 <Star size={13} className="fill-[#c47d2b] text-[#c47d2b]" />
-                <span className="text-xs font-bold text-[#1a2e1a]">{product.rating || 4.6}</span>
+                <span className="text-xs font-bold text-[#1a2e1a]">
+                  {product.rating !== undefined && product.rating !== null && String(product.rating).trim() !== ''
+                    ? product.rating
+                    : 4.5}
+                </span>
               </div>
               <span className="text-xs text-[#7d7062]">
                 <strong className="text-[#1a1a1a] font-semibold">
-                  {product.reviewCount || 120} verified reviews
+                  {product.reviewCount !== undefined && product.reviewCount !== null && String(product.reviewCount).trim() !== ''
+                    ? product.reviewCount
+                    : 10}{' '}
+                  verified reviews
                 </strong>{' '}
-                • 96% fit as expected
+                • {product.fitPercentage !== undefined && product.fitPercentage !== null && String(product.fitPercentage).trim() !== ''
+                  ? product.fitPercentage
+                  : 96}% fit as expected
               </span>
             </div>
 
@@ -667,6 +723,17 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
                     </span>
                   </>
                 )}
+
+                {/* Price Mode Identifier Badge */}
+                {product.priceMode === 'by_photo' ? (
+                  <span className="text-[10px] text-[#845d1d] font-semibold bg-[#fef7ea] px-2 py-0.5 rounded-full border border-[#f5dcba]">
+                    Photo #{selectedImageIndex + 1} rate
+                  </span>
+                ) : isColorPricing && selectedColor?.name ? (
+                  <span className="text-[10px] text-[#246b38] font-semibold bg-[#eaf6ec] px-2 py-0.5 rounded-full border border-[#cbe8d1]">
+                    {selectedColor.name} rate
+                  </span>
+                ) : null}
 
                 {/* Shipping Charge Badge (Small but clearly noticed) */}
                 {product.chargeShipping && (Number(product.shippingCharges) || 0) > 0 ? (
@@ -744,10 +811,21 @@ export default function ProductDetailsView({ productId }: ProductDetailsViewProp
             {/* SIZE SELECTOR */}
             <div className="mb-5">
               <div className="flex items-center justify-between mb-2">
-                <label className="text-xs sm:text-sm font-semibold text-[#1a1a1a]">
-                  Select Size:{' '}
-                  <span className="text-[#1a2e1a] font-bold">{selectedSize}</span>
-                </label>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs sm:text-sm font-semibold text-[#1a1a1a]">
+                    Select Size:{' '}
+                    <span className="text-[#1a2e1a] font-bold">{selectedSize}</span>
+                  </label>
+                  {product.sizeMode === 'by_photo' ? (
+                    <span className="text-[10px] text-[#845d1d] font-semibold bg-[#fef7ea] px-2 py-0.5 rounded-full border border-[#f5dcba]">
+                      Photo #{selectedImageIndex + 1} sizes
+                    </span>
+                  ) : (product.sizeMode === 'by_color' || product.hasColorSizes) && selectedColor?.name ? (
+                    <span className="text-[10px] text-[#246b38] font-semibold bg-[#eaf6ec] px-2 py-0.5 rounded-full border border-[#cbe8d1]">
+                      {selectedColor.name} sizes
+                    </span>
+                  ) : null}
+                </div>
                 <button
                   type="button"
                   onClick={() => setShowSizeModal(true)}
