@@ -6,6 +6,8 @@ export interface ProductColor {
   gallery?: string[]
   price?: number
   originalPrice?: number
+  imageLabel?: string
+  sizes?: string[]
 }
 
 export interface CustomizationOption {
@@ -27,8 +29,12 @@ export interface Product {
   price: number
   originalPrice: number
   hasColorPricing?: boolean
+  hasColorSizes?: boolean
+  priceMode?: 'same' | 'by_color' | 'by_photo'
+  sizeMode?: 'same' | 'by_color' | 'by_photo'
   rating: number
   reviewCount: number
+  fitPercentage?: number
   stockUrgency: 'In Stock' | 'Few Pieces Left' | 'Only 3 left' | 'Out of Stock' | string
   badge?: 'None' | 'New' | 'Trending' | 'Bestseller' | 'Flash Sale'
   sizes: string[]
@@ -198,7 +204,7 @@ export interface StoreSettings {
   studioAddress: string
   copyrightText: string
   logoUrl: string
-  passcode: string
+  passcode?: string
   storeStatus: 'Online' | 'Flash Sale' | 'Maintenance'
   instagramHandle?: string
   instagramUrl?: string
